@@ -26,9 +26,9 @@ SIGNAL_TTL_S = 180
 ORPHAN_ROOM_GRACE_S = 60
 MAX_SIGNAL_BYTES = 64_000
 MAX_NAME_LEN = 32
-# The client maintains exactly one direct DataChannel per session (one host, one
-# guest), so admitting more guests would show peers nobody can actually message.
-MAX_GUESTS = 1
+# The host keeps one direct DataChannel per guest, so a room hosts up to four
+# simultaneous guest connections alongside text, voice and file transfers.
+MAX_GUESTS = 4
 SIGNAL_KINDS = {"offer", "answer", "candidate", "renegotiate"}
 CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 CODE_LEN = 8
@@ -226,7 +226,7 @@ async def join_room(db: AsyncSession, code: str | None, display_name: str | None
         raise SignalingError("This room has been closed.", 410)
 
     if sum(1 for peer in others if peer.role == "guest") >= MAX_GUESTS:
-        raise SignalingError("This room is full. A direct link connects two peers.", 409)
+        raise SignalingError("This room is full. A host can link up to four guests.", 409)
 
     name = _unique_name(name, {peer.display_name.lower() for peer in others})
     peer, token = await _register_peer(db, room, name, "guest")

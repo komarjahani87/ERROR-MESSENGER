@@ -1,4 +1,5 @@
 import { cn } from '@/lib/utils';
+import { useI18n } from '@/lib/i18n';
 import type { LinkState } from '@/lib/messenger/types';
 
 const COPY: Record<LinkState, { label: string; tone: string; dot: string; pulse: boolean }> = {
@@ -43,6 +44,7 @@ export function StatusBadge({
   detail?: string;
   className?: string;
 }) {
+  const { t } = useI18n();
   const config = COPY[state];
   return (
     <span
@@ -51,13 +53,13 @@ export function StatusBadge({
         config.tone,
         className,
       )}
-      title={detail || config.label}
+      title={detail ? t(detail) : t(config.label)}
     >
       <span
         aria-hidden="true"
         className={cn('h-1.5 w-1.5 rounded-full', config.dot, config.pulse && 'animate-dot')}
       />
-      {config.label}
+      {t(config.label)}
     </span>
   );
 }

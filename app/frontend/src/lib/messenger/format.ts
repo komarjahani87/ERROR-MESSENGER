@@ -1,5 +1,11 @@
+import { getLanguage, translate } from '@/lib/i18n';
+
+function locale(): string | string[] {
+  return getLanguage() === 'fa' ? 'fa-IR' : [];
+}
+
 export function formatClock(timestamp: number): string {
-  return new Date(timestamp).toLocaleTimeString([], {
+  return new Date(timestamp).toLocaleTimeString(locale(), {
     hour: '2-digit',
     minute: '2-digit',
   });
@@ -9,17 +15,17 @@ export function formatDay(timestamp: number): string {
   const date = new Date(timestamp);
   const today = new Date();
   const sameDay = date.toDateString() === today.toDateString();
-  if (sameDay) return 'Today';
+  if (sameDay) return translate('Today');
   const yesterday = new Date(today.getTime() - 86_400_000);
-  if (date.toDateString() === yesterday.toDateString()) return 'Yesterday';
-  return date.toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' });
+  if (date.toDateString() === yesterday.toDateString()) return translate('Yesterday');
+  return date.toLocaleDateString(locale(), { month: 'short', day: 'numeric', year: 'numeric' });
 }
 
 export function formatRelative(timestamp: number): string {
   const delta = Date.now() - timestamp;
-  if (delta < 60_000) return 'just now';
-  if (delta < 3_600_000) return `${Math.floor(delta / 60_000)} min ago`;
-  if (delta < 86_400_000) return `${Math.floor(delta / 3_600_000)} h ago`;
+  if (delta < 60_000) return translate('just now');
+  if (delta < 3_600_000) return translate('{count} min ago', undefined, { count: Math.floor(delta / 60_000) });
+  if (delta < 86_400_000) return translate('{count} h ago', undefined, { count: Math.floor(delta / 3_600_000) });
   return formatDay(timestamp);
 }
 

@@ -1,11 +1,29 @@
-import type { ChatMessage, LinkState, RoomPeer, SessionCredentials } from './types';
+import type {
+  AttachmentKind,
+  ChatMessage,
+  FilePayload,
+  LinkState,
+  RoomPeer,
+  SessionCredentials,
+  TransferProgress,
+} from './types';
 import { signaling, type SyncPayload } from './signaling';
-import { MAX_VOICE_BYTES, VOICE_BUFFER_LIMIT, base64ToBytes, blobToBase64Chunks } from './voice';
+import {
+  MAX_VOICE_BYTES,
+  VOICE_BUFFER_LIMIT,
+  VOICE_CHUNK_BYTES,
+  base64ToBytes,
+  blobToBase64Chunks,
+} from './voice';
 
 const POLL_MS = 2000;
 export const MAX_TEXT_LENGTH = 4000;
 /** Upper bound on chunks accepted for a single incoming voice note. */
-const MAX_VOICE_CHUNKS = Math.ceil(MAX_VOICE_BYTES / (16 * 1024));
+const MAX_VOICE_CHUNKS = Math.ceil(MAX_VOICE_BYTES / VOICE_CHUNK_BYTES);
+/** Upper bound for a single shared file. */
+export const MAX_FILE_BYTES = 64 * 1024 * 1024;
+/** Chunks buffered per incoming file before the transfer is dropped. */
+const MAX_FILE_CHUNKS = Math.ceil(MAX_FILE_BYTES / VOICE_CHUNK_BYTES);
 
 export type LinkEvent =
   | { type: 'state'; state: LinkState; detail?: string }
@@ -13,10 +31,20 @@ export type LinkEvent =
   | { type: 'delivered'; id: string }
   | { type: 'peers'; peers: RoomPeer[] }
   | { type: 'peer'; peer: RoomPeer | null }
+  | { type: 'transfer'; progress: TransferProgress }
   | { type: 'log'; level: 'info' | 'warn' | 'error'; message: string };
 
 interface WireMessage {
-  t: 'msg' | 'ack' | 'hello' | 'voice-start' | 'voice-chunk' | 'voice-end';
+  t:
+    | 'msg'
+    | 'ack'
+    | 'hello'
+    | 'voice-start'
+    | 'voice-chunk'
+    | 'voice-end'
+    | 'file-start'
+    | 'file-chunk'
+    | 'file-end';
   id?: string;
   text?: string;
   at?: number;
@@ -25,6 +53,9 @@ interface WireMessage {
   dur?: number;
   seq?: number;
   data?: string;
+  name?: string;
+  size?: number;
+  kind?: AttachmentKind;
 }
 
 interface IncomingVoice {
@@ -34,6 +65,25 @@ interface IncomingVoice {
   author: string;
   parts: Uint8Array[];
   received: number;
+}
+
+interface IncomingFile {
+  name: string;
+  mimeType: string;
+  sizeBytes: number;
+  kind: AttachmentKind;
+  at: number;
+  author: string;
+  parts: Uint8Array[];
+  received: number;
+}
+
+/** One direct link to a single remote peer: its connection and DataChannel. */
+interface PeerConnection {
+  pc: RTCPeerConnection;
+  channel: RTCDataChannel | null;
+  pendingCandidates: RTCIceCandidateInit[];
+  interruptedSince: number;
 }
 
 interface WireCandidate {
@@ -49,10 +99,11 @@ interface WireSdp {
 }
 
 /**
- * One direct WebRTC link between this browser and a single remote peer.
+ * Direct WebRTC links between this browser and every remote peer in the room.
  *
- * The signaling service only carries SDP and ICE metadata. Once the
- * DataChannel opens, every chat message travels peer to peer.
+ * The signaling service only carries SDP and ICE metadata. Once a DataChannel
+ * opens, chat messages, voice notes and file transfers travel peer to peer.
+ * The host keeps one connection per guest; each guest keeps one to the host.
  */
 export class PeerLink {
   private session: SessionCredentials;
@@ -61,18 +112,16 @@ export class PeerLink {
 
   private timer: ReturnType<typeof setInterval> | null = null;
   private cursor = 0;
-  private pc: RTCPeerConnection | null = null;
-  private channel: RTCDataChannel | null = null;
-  private remotePeerId: string | null = null;
-  private pendingCandidates: RTCIceCandidateInit[] = [];
+  private connections = new Map<string, PeerConnection>();
   private busy = false;
   private stopped = false;
   private state: LinkState = 'idle';
   private peers: RoomPeer[] = [];
   private lastPeerListKey = '';
   private lastOfferAt = 0;
-  private interruptedSince = 0;
   private incomingVoices = new Map<string, IncomingVoice>();
+  private incomingFiles = new Map<string, IncomingFile>();
+  private cancelledTransfers = new Set<string>();
 
   constructor(
     session: SessionCredentials,
@@ -98,7 +147,7 @@ export class PeerLink {
       clearInterval(this.timer);
       this.timer = null;
     }
-    this.teardown();
+    this.teardownAll();
     if (leave) {
       try {
         await signaling.leaveRoom({
@@ -114,24 +163,48 @@ export class PeerLink {
   }
 
   get remoteName(): string {
-    return this.peers.find((peer) => peer.peerId === this.remotePeerId)?.displayName ?? 'Peer';
+    return this.remotePeer?.displayName ?? 'Peer';
   }
 
   get remotePeer(): RoomPeer | null {
-    return this.peers.find((peer) => peer.peerId === this.remotePeerId) ?? null;
+    for (const peerId of this.connections.keys()) {
+      const peer = this.peers.find((item) => item.peerId === peerId);
+      if (peer) return peer;
+    }
+    return null;
+  }
+
+  get connectedPeerCount(): number {
+    let count = 0;
+    for (const link of this.connections.values()) {
+      if (link.channel?.readyState === 'open') count += 1;
+    }
+    return count;
   }
 
   send(text: string, author: string): ChatMessage | null {
     const clean = text.trim().slice(0, MAX_TEXT_LENGTH);
     if (!clean) return null;
-    const message = this.buildSelfMessage(author, clean, Date.now());
-    if (!this.sendJson({ t: 'msg', id: message.id, text: clean, at: message.at, author })) return null;
+    if (!this.hasOpenChannel()) {
+      this.log('warn', 'Message not sent: the direct link is not open.');
+      return null;
+    }
+    const message: ChatMessage = {
+      id: this.newId(),
+      author,
+      direction: 'self',
+      text: clean,
+      at: Date.now(),
+      status: 'sent',
+    };
+    this.broadcast({ t: 'msg', id: message.id, text: clean, at: message.at, author });
     return message;
   }
 
   /**
-   * Stream a voice note to the peer in bounded chunks. Each chunk is sent as
-   * its own DataChannel message, so no single frame approaches the size guard.
+   * Stream a voice note to every connected peer in bounded chunks. Each chunk
+   * is sent as its own DataChannel message, so no single frame approaches the
+   * message-size guard.
    */
   async sendVoice(
     audio: Blob,
@@ -144,8 +217,8 @@ export class PeerLink {
       this.log('error', 'Voice note too large to send (12 MB limit).');
       return null;
     }
-    const channel = this.channel;
-    if (!channel || channel.readyState !== 'open') {
+    const channel = this.anyOpenChannel();
+    if (!channel) {
       this.log('warn', 'Voice note not sent: the direct link is not open.');
       return null;
     }
@@ -165,7 +238,7 @@ export class PeerLink {
       },
     };
 
-    const okStart = this.sendJson({
+    const okStart = this.broadcast({
       t: 'voice-start',
       id: message.id,
       mime: mimeType,
@@ -177,61 +250,163 @@ export class PeerLink {
 
     for (let index = 0; index < chunks.length; index += 1) {
       // Keep only a small window of data buffered in the channel at once.
-      while (channel.bufferedAmount > VOICE_BUFFER_LIMIT) {
-        await new Promise((resolve) => setTimeout(resolve, 40));
-        if (this.channel !== channel || channel.readyState !== 'open') return null;
-      }
-      if (!this.sendJson({ t: 'voice-chunk', id: message.id, seq: index, data: chunks[index] })) {
+      if (!(await this.waitForBuffer())) return null;
+      if (!this.broadcast({ t: 'voice-chunk', id: message.id, seq: index, data: chunks[index] })) {
         return null;
       }
     }
 
-    if (!this.sendJson({ t: 'voice-end', id: message.id, seq: chunks.length })) return null;
+    if (!this.broadcast({ t: 'voice-end', id: message.id, seq: chunks.length })) return null;
     return message;
   }
 
-  private buildSelfMessage(author: string, text: string, at: number): ChatMessage {
-    return {
+  /**
+   * Stream a file (image, video or document) to every connected peer in
+   * bounded chunks with progress events. Files are read slice by slice, so
+   * the whole file never sits in memory at once.
+   */
+  async sendFile(
+    file: File,
+    kind: AttachmentKind,
+    author: string,
+  ): Promise<ChatMessage | null> {
+    if (file.size === 0) return null;
+    if (file.size > MAX_FILE_BYTES) {
+      this.log('error', 'File too large to send (64 MB limit).');
+      return null;
+    }
+    if (!this.hasOpenChannel()) {
+      this.log('warn', 'File not sent: the direct link is not open.');
+      return null;
+    }
+
+    const message: ChatMessage = {
       id: this.newId(),
       author,
       direction: 'self',
-      text,
-      at,
+      text: file.name,
+      at: Date.now(),
       status: 'sent',
+      file: {
+        kind,
+        name: sanitizeFileName(file.name),
+        mimeType: file.type || 'application/octet-stream',
+        sizeBytes: file.size,
+        objectUrl: URL.createObjectURL(file),
+      },
     };
+
+    const okStart = this.broadcast({
+      t: 'file-start',
+      id: message.id,
+      name: message.file.name,
+      mime: message.file.mimeType,
+      size: file.size,
+      kind,
+      author,
+      at: message.at,
+    });
+    if (!okStart) return null;
+
+    const chunkSize = VOICE_CHUNK_BYTES;
+    for (let offset = 0, seq = 0; offset < file.size; offset += chunkSize, seq += 1) {
+      if (this.cancelledTransfers.has(message.id)) {
+        this.broadcast({ t: 'file-end', id: message.id, seq });
+        this.cancelledTransfers.delete(message.id);
+        return null;
+      }
+      const slice = file.slice(offset, Math.min(offset + chunkSize, file.size));
+      const bytes = new Uint8Array(await slice.arrayBuffer());
+      let binary = '';
+      const step = 0x8000;
+      for (let index = 0; index < bytes.length; index += step) {
+        binary += String.fromCharCode(...bytes.subarray(index, index + step));
+      }
+      const data = btoa(binary);
+
+      if (!(await this.waitForBuffer())) return null;
+      if (!this.broadcast({ t: 'file-chunk', id: message.id, seq, data })) return null;
+      this.emit({
+        type: 'transfer',
+        progress: {
+          id: message.id,
+          name: message.file.name,
+          kind,
+          direction: 'self',
+          transferred: Math.min(offset + chunkSize, file.size),
+          total: file.size,
+        },
+      });
+    }
+
+    if (!this.broadcast({ t: 'file-end', id: message.id })) return null;
+    return message;
   }
 
-  private newId(): string {
-    return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-  }
-
-  private sendJson(payload: WireMessage): boolean {
-    const channel = this.channel;
-    if (!channel || channel.readyState !== 'open') {
-      this.log('warn', 'Message not sent: the direct link is not open.');
-      return false;
-    }
-    try {
-      channel.send(JSON.stringify(payload));
-    } catch (error) {
-      this.log('error', `Send failed: ${(error as Error).message}`);
-      return false;
-    }
-    return true;
+  /** Abort an outgoing or incoming transfer and free its buffers. */
+  cancelTransfer(id: string): void {
+    this.cancelledTransfers.add(id);
+    this.incomingFiles.delete(id);
   }
 
   retry(): void {
     this.log('info', 'Reconnecting the direct link.');
-    this.teardown();
+    this.teardownAll();
     this.setState('connecting');
     this.lastOfferAt = 0;
     if (this.session.role === 'host') {
-      void this.initiate();
+      void this.initiateAll(true);
       return;
     }
     // Guests cannot create an offer alone; ask the host to renegotiate.
     const host = this.peers.find((peer) => peer.role === 'host');
     if (host) void this.sendSignal(host.peerId, 'renegotiate', { reason: 'guest-retry' });
+  }
+
+  private hasOpenChannel(): boolean {
+    return this.anyOpenChannel() !== null;
+  }
+
+  private anyOpenChannel(): RTCDataChannel | null {
+    for (const link of this.connections.values()) {
+      if (link.channel?.readyState === 'open') return link.channel;
+    }
+    return null;
+  }
+
+  /** True if at least one peer received the payload. */
+  private broadcast(payload: WireMessage): boolean {
+    let delivered = false;
+    const raw = JSON.stringify(payload);
+    for (const link of this.connections.values()) {
+      const channel = link.channel;
+      if (!channel || channel.readyState !== 'open') continue;
+      try {
+        channel.send(raw);
+        delivered = true;
+      } catch (error) {
+        this.log('error', `Send failed: ${(error as Error).message}`);
+      }
+    }
+    if (!delivered) this.log('warn', 'Message not sent: the direct link is not open.');
+    return delivered;
+  }
+
+  /** Await backpressure relief on every open channel before sending more. */
+  private async waitForBuffer(): Promise<boolean> {
+    for (const link of this.connections.values()) {
+      const channel = link.channel;
+      if (!channel || channel.readyState !== 'open') continue;
+      while (channel.bufferedAmount > VOICE_BUFFER_LIMIT) {
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        if (this.stopped || channel.readyState !== 'open') return false;
+      }
+    }
+    return true;
+  }
+
+  private newId(): string {
+    return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
   }
 
   private setState(next: LinkState, detail?: string): void {
@@ -266,8 +441,8 @@ export class PeerLink {
         }
       }
 
-      if (this.session.role === 'host' && this.state !== 'connected') {
-        await this.initiate();
+      if (this.session.role === 'host') {
+        await this.initiateAll();
       }
     } catch (error) {
       const status = (error as { status?: number }).status ?? 0;
@@ -294,73 +469,86 @@ export class PeerLink {
       this.emit({ type: 'peers', peers });
     }
 
-    if (this.remotePeerId && !peers.some((peer) => peer.peerId === this.remotePeerId)) {
-      this.log('info', 'The peer left the room.');
-      this.teardown();
-      this.setState('idle', 'The peer left. Waiting for someone to join.');
-      this.emit({ type: 'peer', peer: null });
+    // Drop links to peers that left; guests additionally go idle when the
+    // roster loses their host.
+    for (const peerId of [...this.connections.keys()]) {
+      if (!peers.some((peer) => peer.peerId === peerId)) {
+        const name = this.peers.find((peer) => peer.peerId === peerId)?.displayName ?? 'A peer';
+        this.teardown(peerId);
+        this.log('info', `${name} left the room.`);
+        this.emit({ type: 'peer', peer: this.remotePeer });
+        if (this.session.role === 'guest') {
+          this.setState('idle', 'The host left. Waiting for someone to join.');
+        }
+      }
     }
   }
 
-  private async initiate(force = false): Promise<void> {
-    if (this.stopped) return;
-    if (this.channel?.readyState === 'open') return;
+  /** The host opens one direct link per guest that has none yet. */
+  private async initiateAll(force = false): Promise<void> {
+    if (this.stopped || this.session.role !== 'host') return;
 
-    const guest = this.peers.find((peer) => peer.role === 'guest');
-    if (!guest) {
-      if (this.state !== 'idle') {
-        this.teardown();
+    const guests = this.peers.filter((peer) => peer.role === 'guest');
+    if (guests.length === 0) {
+      if (this.connections.size === 0 && this.state !== 'idle') {
         this.setState('idle', 'Waiting for a peer to join the room.');
       }
       return;
     }
 
-    if (!force && this.pc && this.remotePeerId === guest.peerId) {
-      const connectionState = this.pc.connectionState;
-      const recoverable =
-        connectionState === 'new' ||
-        connectionState === 'connecting' ||
-        connectionState === 'connected';
-      // A `disconnected` link often heals on its own, but if it stays down the
-      // host must open a fresh one; otherwise the session is stuck forever.
-      const staleInterruption =
-        connectionState === 'disconnected' &&
-        this.interruptedSince > 0 &&
-        Date.now() - this.interruptedSince > 7000;
-      if (recoverable || (connectionState === 'disconnected' && !staleInterruption)) {
-        return;
-      }
-      this.log('warn', 'Retrying the direct link with a fresh offer.');
-      this.teardown();
-    }
-
-    // Each new connection consumes a round trip on the signaling service, so a
-    // fresh offer is rate limited unless a peer explicitly asked to renegotiate.
     const moment = Date.now();
     if (!force && moment - this.lastOfferAt < 2500) return;
-    this.lastOfferAt = moment;
 
-    this.emit({ type: 'peer', peer: guest });
-    const pc = this.createConnection(guest.peerId, true);
-    this.setState('connecting', `Offering a direct link to ${guest.displayName}.`);
+    for (const guest of guests) {
+      const existing = this.connections.get(guest.peerId);
+      if (existing?.channel?.readyState === 'open') continue;
 
-    const channel = pc.createDataChannel('chat', { ordered: true });
-    this.bindChannel(channel);
+      if (existing) {
+        const connectionState = existing.pc.connectionState;
+        const recoverable =
+          connectionState === 'new' ||
+          connectionState === 'connecting' ||
+          connectionState === 'connected';
+        // A `disconnected` link often heals on its own, but if it stays down the
+        // host must open a fresh one; otherwise the session is stuck forever.
+        const staleInterruption =
+          connectionState === 'disconnected' &&
+          existing.interruptedSince > 0 &&
+          Date.now() - existing.interruptedSince > 7000;
+        if (recoverable || (connectionState === 'disconnected' && !staleInterruption)) continue;
+        this.log('warn', `Retrying the direct link to ${guest.displayName}.`);
+        this.teardown(guest.peerId);
+      }
 
-    const offer = await pc.createOffer();
-    await pc.setLocalDescription(offer);
-    await this.sendSdp(guest.peerId, 'offer', pc.localDescription as RTCSessionDescription);
-    this.log('info', `Offer sent to ${guest.displayName}.`);
+      this.lastOfferAt = Date.now();
+      this.emit({ type: 'peer', peer: guest });
+      const pc = this.createConnection(guest.peerId, true);
+      this.setState('connecting', `Offering a direct link to ${guest.displayName}.`);
+
+      const channel = pc.createDataChannel('chat', { ordered: true });
+      this.bindChannel(guest.peerId, channel);
+
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+      await this.sendSdp(guest.peerId, 'offer', pc.localDescription as RTCSessionDescription);
+      this.log('info', `Offer sent to ${guest.displayName}.`);
+    }
   }
 
   private createConnection(remotePeerId: string, initiator: boolean): RTCPeerConnection {
-    this.teardown();
-    this.remotePeerId = remotePeerId;
+    this.teardown(remotePeerId);
 
     const pc = new RTCPeerConnection({
       iceServers: this.iceServers,
       iceCandidatePoolSize: 4,
     });
+    const link: PeerConnection = {
+      pc,
+      channel: null,
+      pendingCandidates: [],
+      interruptedSince: 0,
+    };
+    this.connections.set(remotePeerId, link);
 
     pc.onicecandidate = (event) => {
       if (!event.candidate) return;
@@ -375,31 +563,31 @@ export class PeerLink {
     pc.onconnectionstatechange = () => {
       const connectionState = pc.connectionState;
       if (connectionState === 'connected') {
-        this.interruptedSince = 0;
+        link.interruptedSince = 0;
       } else if (connectionState === 'failed') {
-        this.interruptedSince = 0;
-        this.log('error', 'The direct link failed. Retrying may help.');
-        this.setState('failed', 'The direct link failed.');
+        link.interruptedSince = 0;
+        this.log('error', 'A direct link failed. Retrying may help.');
+        this.setState('failed', 'A direct link failed.');
       } else if (connectionState === 'disconnected') {
-        if (this.interruptedSince === 0) this.interruptedSince = Date.now();
-        this.log('warn', 'The direct link is interrupted.');
+        if (link.interruptedSince === 0) link.interruptedSince = Date.now();
+        this.log('warn', 'A direct link is interrupted.');
         this.setState('connecting', 'Link interrupted. Recovering…');
       } else if (connectionState === 'closed') {
-        this.interruptedSince = 0;
-        if (this.state === 'connected') this.setState('idle', 'The link closed.');
+        link.interruptedSince = 0;
       }
     };
 
     pc.ondatachannel = (event) => {
-      if (!initiator) this.bindChannel(event.channel);
+      if (!initiator) this.bindChannel(remotePeerId, event.channel);
     };
 
-    this.pc = pc;
     return pc;
   }
 
-  private bindChannel(channel: RTCDataChannel): void {
-    this.channel = channel;
+  private bindChannel(peerId: string, channel: RTCDataChannel): void {
+    const link = this.connections.get(peerId);
+    if (!link) return;
+    link.channel = channel;
     channel.binaryType = 'arraybuffer';
 
     channel.onopen = () => {
@@ -410,26 +598,28 @@ export class PeerLink {
       } catch {
         /* hello is a courtesy message; a closed channel is reported elsewhere */
       }
-      const peer = this.remotePeer;
+      const peer = this.peers.find((item) => item.peerId === peerId);
       if (peer) this.emit({ type: 'peer', peer });
     };
 
     channel.onclose = () => {
       if (this.stopped) return;
-      this.log('warn', 'The peer closed the direct link.');
-      if (this.state === 'connected') this.setState('idle', 'The peer disconnected.');
+      this.log('warn', 'A peer closed the direct link.');
+      if (this.connectedPeerCount === 0 && this.state === 'connected') {
+        this.setState('idle', 'The peer disconnected.');
+      }
     };
 
     channel.onerror = (event) => {
       const detail = (event as RTCErrorEvent).error?.message ?? 'unknown error';
       this.log('error', `DataChannel error: ${detail}`);
-      this.setState('failed', 'The direct link reported an error.');
+      this.setState('failed', 'A direct link reported an error.');
     };
 
-    channel.onmessage = (event) => this.handleWire(String(event.data));
+    channel.onmessage = (event) => this.handleWire(peerId, String(event.data));
   }
 
-  private handleWire(raw: string): void {
+  private handleWire(fromPeerId: string, raw: string): void {
     let parsed: WireMessage;
     try {
       parsed = JSON.parse(raw) as WireMessage;
@@ -438,10 +628,12 @@ export class PeerLink {
       return;
     }
 
+    const author = parsed.author || this.peers.find((peer) => peer.peerId === fromPeerId)?.displayName || 'Peer';
+
     if (parsed.t === 'msg' && parsed.id && parsed.text) {
       const message: ChatMessage = {
         id: parsed.id,
-        author: parsed.author || this.remoteName,
+        author,
         direction: 'peer',
         text: parsed.text.slice(0, MAX_TEXT_LENGTH),
         at: Number(parsed.at) || Date.now(),
@@ -449,7 +641,9 @@ export class PeerLink {
       };
       this.emit({ type: 'message', message });
       try {
-        this.channel?.send(JSON.stringify({ t: 'ack', id: parsed.id } satisfies WireMessage));
+        this.connections.get(fromPeerId)?.channel?.send(
+          JSON.stringify({ t: 'ack', id: parsed.id } satisfies WireMessage),
+        );
       } catch {
         /* acknowledgement is best effort */
       }
@@ -461,7 +655,7 @@ export class PeerLink {
         mimeType: typeof parsed.mime === 'string' ? parsed.mime.slice(0, 128) : 'audio/webm',
         durationMs: Number(parsed.dur) || 0,
         at: Number(parsed.at) || Date.now(),
-        author: parsed.author || this.remoteName,
+        author,
         parts: [],
         received: 0,
       });
@@ -505,9 +699,76 @@ export class PeerLink {
           },
         };
         this.emit({ type: 'message', message });
-        this.sendJson({ t: 'ack', id: parsed.id });
+        this.ack(parsed.id, fromPeerId);
       } catch {
         this.log('warn', 'Could not rebuild an incoming voice note.');
+      }
+      return;
+    }
+
+    if (parsed.t === 'file-start' && parsed.id) {
+      this.incomingFiles.set(parsed.id, {
+        name: sanitizeFileName(typeof parsed.name === 'string' ? parsed.name : 'file'),
+        mimeType: typeof parsed.mime === 'string' ? parsed.mime.slice(0, 128) : 'application/octet-stream',
+        sizeBytes: Number(parsed.size) || 0,
+        kind: parsed.kind === 'image' || parsed.kind === 'video' ? parsed.kind : 'file',
+        at: Number(parsed.at) || Date.now(),
+        author,
+        parts: [],
+        received: 0,
+      });
+      return;
+    }
+
+    if (parsed.t === 'file-chunk' && parsed.id && typeof parsed.data === 'string') {
+      const incoming = this.incomingFiles.get(parsed.id);
+      if (!incoming) return;
+      if (incoming.parts.length >= MAX_FILE_CHUNKS) {
+        this.incomingFiles.delete(parsed.id);
+        this.log('warn', 'Dropped an oversized incoming file.');
+        return;
+      }
+      incoming.parts.push(base64ToBytes(parsed.data));
+      incoming.received += parsed.data.length;
+      this.emit({
+        type: 'transfer',
+        progress: {
+          id: parsed.id,
+          name: incoming.name,
+          kind: incoming.kind,
+          direction: 'peer',
+          transferred: incoming.received,
+          total: incoming.sizeBytes,
+        },
+      });
+      return;
+    }
+
+    if (parsed.t === 'file-end' && parsed.id) {
+      const incoming = this.incomingFiles.get(parsed.id);
+      this.incomingFiles.delete(parsed.id);
+      if (!incoming) return;
+      try {
+        const blob = new Blob(incoming.parts as BlobPart[], { type: incoming.mimeType });
+        const message: ChatMessage = {
+          id: parsed.id,
+          author: incoming.author,
+          direction: 'peer',
+          text: incoming.name,
+          at: incoming.at,
+          status: 'delivered',
+          file: {
+            kind: incoming.kind,
+            name: incoming.name,
+            mimeType: incoming.mimeType,
+            sizeBytes: blob.size,
+            objectUrl: URL.createObjectURL(blob),
+          },
+        };
+        this.emit({ type: 'message', message });
+        this.ack(parsed.id, fromPeerId);
+      } catch {
+        this.log('warn', 'Could not rebuild an incoming file.');
       }
       return;
     }
@@ -522,6 +783,16 @@ export class PeerLink {
     }
   }
 
+  private ack(id: string, fromPeerId: string): void {
+    try {
+      this.connections.get(fromPeerId)?.channel?.send(
+        JSON.stringify({ t: 'ack', id } satisfies WireMessage),
+      );
+    } catch {
+      /* acknowledgement is best effort */
+    }
+  }
+
   private async handleSignal(
     from: string,
     kind: 'offer' | 'answer' | 'candidate' | 'renegotiate',
@@ -529,22 +800,23 @@ export class PeerLink {
   ): Promise<void> {
     if (kind === 'renegotiate') {
       if (this.session.role !== 'host') return;
-      this.log('info', 'The guest asked for a new direct link.');
-      this.teardown();
+      this.log('info', 'A guest asked for a new direct link.');
+      this.teardown(from);
       this.setState('connecting', 'Reopening the direct link.');
-      await this.initiate(true);
+      await this.initiateAll(true);
       return;
     }
 
     if (kind === 'offer') {
       if (this.session.role !== 'guest') return;
       const offer = JSON.parse(payload) as WireSdp;
-      const pc = this.pc && this.remotePeerId === from ? this.pc : this.createConnection(from, false);
+      const existing = this.connections.get(from);
+      const pc = existing && existing.pc.remoteDescription ? existing.pc : this.createConnection(from, false);
       this.emit({ type: 'peer', peer: this.peers.find((peer) => peer.peerId === from) ?? null });
       this.setState('connecting', 'Answering the host offer.');
 
       await pc.setRemoteDescription({ type: 'offer', sdp: offer.sdp });
-      await this.drainCandidates();
+      await this.drainCandidates(from);
 
       const answer = await pc.createAnswer();
       await pc.setLocalDescription(answer);
@@ -554,10 +826,15 @@ export class PeerLink {
     }
 
     if (kind === 'answer') {
-      if (!this.pc || this.remotePeerId !== from) return;
+      const link = this.connections.get(from);
+      if (!link) return;
+      // remoteDescription is still null until THIS call sets it, so gating on it
+      // would drop every answer. The host is in have-local-offer after sending
+      // its offer — that is the state an answer must match.
+      if (link.pc.signalingState !== 'have-local-offer') return;
       const answer = JSON.parse(payload) as WireSdp;
-      await this.pc.setRemoteDescription({ type: 'answer', sdp: answer.sdp });
-      await this.drainCandidates();
+      await link.pc.setRemoteDescription({ type: 'answer', sdp: answer.sdp });
+      await this.drainCandidates(from);
       return;
     }
 
@@ -569,24 +846,26 @@ export class PeerLink {
       usernameFragment: candidate.usernameFragment ?? undefined,
     };
 
-    if (this.pc && this.pc.remoteDescription) {
+    const link = this.connections.get(from);
+    if (link && link.pc.remoteDescription) {
       try {
-        await this.pc.addIceCandidate(init);
+        await link.pc.addIceCandidate(init);
       } catch (error) {
         this.log('warn', `ICE candidate rejected: ${(error as Error).message}`);
       }
     } else {
-      this.pendingCandidates.push(init);
+      link?.pendingCandidates.push(init);
     }
   }
 
-  private async drainCandidates(): Promise<void> {
-    if (!this.pc) return;
-    const queue = this.pendingCandidates;
-    this.pendingCandidates = [];
+  private async drainCandidates(from: string): Promise<void> {
+    const link = this.connections.get(from);
+    if (!link) return;
+    const queue = link.pendingCandidates;
+    link.pendingCandidates = [];
     for (const candidate of queue) {
       try {
-        await this.pc.addIceCandidate(candidate);
+        await link.pc.addIceCandidate(candidate);
       } catch (error) {
         this.log('warn', `Queued ICE candidate rejected: ${(error as Error).message}`);
       }
@@ -616,28 +895,44 @@ export class PeerLink {
     }
   }
 
-  private teardown(): void {
+  private teardown(peerId: string): void {
+    const link = this.connections.get(peerId);
+    if (!link) return;
+    this.connections.delete(peerId);
     try {
-      this.channel?.close();
+      link.channel?.close();
     } catch {
       /* already closed */
     }
-    this.channel = null;
-
-    if (this.pc) {
-      this.pc.onicecandidate = null;
-      this.pc.onconnectionstatechange = null;
-      this.pc.ondatachannel = null;
-      try {
-        this.pc.close();
-      } catch {
-        /* already closed */
-      }
+    link.channel = null;
+    link.pc.onicecandidate = null;
+    link.pc.onconnectionstatechange = null;
+    link.pc.ondatachannel = null;
+    try {
+      link.pc.close();
+    } catch {
+      /* already closed */
     }
-    this.pc = null;
-    this.remotePeerId = null;
-    this.pendingCandidates = [];
-    this.interruptedSince = 0;
-    this.incomingVoices.clear();
   }
+
+  private teardownAll(): void {
+    for (const peerId of [...this.connections.keys()]) {
+      this.teardown(peerId);
+    }
+    this.incomingVoices.clear();
+    this.incomingFiles.clear();
+    this.cancelledTransfers.clear();
+  }
+}
+
+/** Strip any directory components and risky characters from a shared filename. */
+export function sanitizeFileName(name: string): string {
+  const base = (name || 'file').split(/[\\/]+/).pop() ?? 'file';
+  const cleaned = Array.from(base)
+    .filter((ch) => {
+      const code = ch.codePointAt(0) ?? 0;
+      return !(code < 32 || code === 127) && !'<>:"|?*'.includes(ch);
+    })
+    .join('');
+  return (cleaned || 'file').slice(0, 128);
 }

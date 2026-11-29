@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Mic, Send, Trash2 } from 'lucide-react';
 import { formatDuration, pickVoiceMimeType } from '@/lib/messenger/voice';
 import { cn } from '@/lib/utils';
+import { useI18n } from '@/lib/i18n';
 
 interface VoiceRecorderProps {
   onSend: (audio: Blob, mimeType: string, durationMs: number) => void;
@@ -15,6 +16,7 @@ type RecorderState = 'requesting' | 'recording' | 'denied' | 'unsupported';
  * every mount releases its stream and timer on unmount.
  */
 export function VoiceRecorder({ onSend, onCancel }: VoiceRecorderProps) {
+  const { t } = useI18n();
   const [state, setState] = useState<RecorderState>('requesting');
   const [elapsedMs, setElapsedMs] = useState(0);
 
@@ -96,13 +98,13 @@ export function VoiceRecorder({ onSend, onCancel }: VoiceRecorderProps) {
     return (
       <div className="mx-auto flex max-w-[760px] items-center gap-2 rounded-xl border border-destructive/40 bg-destructive/10 px-3 py-2.5 text-[12.5px] text-destructive">
         <Mic aria-hidden="true" className="h-4 w-4 shrink-0" />
-        <span className="flex-1">Microphone access was blocked. Allow it in the system or browser settings, then try again.</span>
+        <span className="flex-1">{t('Microphone access was blocked. Allow it in the system or browser settings, then try again.')}</span>
         <button
           type="button"
           onClick={onCancel}
           className="shrink-0 rounded-lg border border-destructive/50 px-2.5 py-1.5 text-[12px] font-medium transition-colors hover:bg-destructive/15"
         >
-          Close
+          {t('Close')}
         </button>
       </div>
     );
@@ -112,13 +114,13 @@ export function VoiceRecorder({ onSend, onCancel }: VoiceRecorderProps) {
     return (
       <div className="mx-auto flex max-w-[760px] items-center gap-2 rounded-xl border border-border/70 bg-card px-3 py-2.5 text-[12.5px] text-muted-foreground">
         <Mic aria-hidden="true" className="h-4 w-4 shrink-0" />
-        <span className="flex-1">This browser cannot record audio, so voice messages are unavailable.</span>
+        <span className="flex-1">{t('This browser cannot record audio, so voice messages are unavailable.')}</span>
         <button
           type="button"
           onClick={onCancel}
           className="shrink-0 rounded-lg border border-border px-2.5 py-1.5 text-[12px] font-medium transition-colors hover:border-signal/50 hover:text-signal-strong"
         >
-          Close
+          {t('Close')}
         </button>
       </div>
     );
@@ -137,10 +139,10 @@ export function VoiceRecorder({ onSend, onCancel }: VoiceRecorderProps) {
       </span>
       <div className="min-w-0 flex-1">
         <p className="text-[13px] font-medium">
-          {state === 'requesting' ? 'Waiting for microphone…' : 'Recording'}
+          {state === 'requesting' ? t('Waiting for microphone…') : t('Recording')}
         </p>
         <p className="mono text-[11px] tabular-nums text-muted-foreground">
-          {formatDuration(elapsedMs)} · press the arrow to send
+          {formatDuration(elapsedMs)} · {t('press the arrow to send')}
         </p>
       </div>
       <button
@@ -149,8 +151,8 @@ export function VoiceRecorder({ onSend, onCancel }: VoiceRecorderProps) {
           finish(false);
         }}
         disabled={state === 'requesting'}
-        aria-label="Discard recording"
-        title="Discard"
+        aria-label={t('Discard recording')}
+        title={t('Discard')}
         className="grid h-9 w-9 shrink-0 place-items-center rounded-lg border border-border text-muted-foreground transition-colors hover:border-destructive/50 hover:text-destructive disabled:cursor-not-allowed disabled:opacity-50"
       >
         <Trash2 aria-hidden="true" className="h-4 w-4" />
@@ -159,8 +161,8 @@ export function VoiceRecorder({ onSend, onCancel }: VoiceRecorderProps) {
         type="button"
         onClick={() => finish(true)}
         disabled={state === 'requesting' || elapsedMs < 600}
-        aria-label="Send voice message"
-        title={elapsedMs < 600 ? 'Hold on a moment longer' : 'Send'}
+        aria-label={t('Send voice message')}
+        title={elapsedMs < 600 ? t('Hold on a moment longer') : t('Send')}
         className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-signal text-primary-foreground transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:bg-secondary disabled:text-muted-foreground"
       >
         <Send aria-hidden="true" className="h-4 w-4" />

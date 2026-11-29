@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { PeerLink, type LinkEvent } from '@/lib/messenger/link';
+import { translate } from '@/lib/i18n';
 import { signaling, normalizeRoomCode } from '@/lib/messenger/signaling';
 import { preferencesStore, sessionStore } from '@/lib/messenger/storage';
 import type {
@@ -10,6 +11,8 @@ import type {
   RoomPeer,
   SessionCredentials,
   StoredSession,
+  TransferProgress,
+  AttachmentKind,
 } from '@/lib/messenger/types';
 import { stripVoiceTransport } from '@/lib/messenger/types';
 
@@ -57,6 +60,7 @@ export function useMessenger() {
   const [peers, setPeers] = useState<RoomPeer[]>([]);
   const [peer, setPeer] = useState<RoomPeer | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [transfers, setTransfers] = useState<Record<string, TransferProgress>>({});
   const [logs, setLogs] = useState<DiagnosticEntry[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -126,15 +130,27 @@ export function useMessenger() {
           if (prefsRef.current.sound) playChime();
           if (prefsRef.current.notifications && 'Notification' in window && Notification.permission === 'granted') {
             try {
-              new Notification(event.message.author, {
-                body: (event.message.voice ? 'Sent you a voice message' : event.message.text).slice(0, 120),
-              });
+              const body = event.message.voice
+                ? translate('Sent you a voice message')
+                : event.message.file
+                  ? `${translate('Sent you a file: ')}${event.message.file.name}`
+                  : event.message.text;
+              new Notification(event.message.author, { body: body.slice(0, 120) });
             } catch {
               /* notifications can be blocked by the OS */
             }
           }
           break;
         }
+        case 'transfer':
+          setTransfers((current) => {
+            const next = { ...current };
+            const done = event.progress.transferred >= event.progress.total;
+            if (done) delete next[event.progress.id];
+            else next[event.progress.id] = event.progress;
+            return next;
+          });
+          break;
         case 'delivered':
           setMessages((current) =>
             current.map((item) =>
@@ -159,6 +175,7 @@ export function useMessenger() {
       setSession(credentials);
       setPeers(credentials.peers);
       setMessages([]);
+      setTransfers({});
       setLinkState('idle');
       setStatusDetail(
         credentials.role === 'host'
@@ -243,6 +260,7 @@ export function useMessenger() {
     setPeer(null);
     setPeers([]);
     setMessages([]);
+    setTransfers({});
     setLinkState('idle');
     setStatusDetail('');
     setLogs([]);
@@ -254,7 +272,7 @@ export function useMessenger() {
     if (!link || !active) return false;
     const message = link.send(text, active.displayName);
     if (!message) {
-      setError('The direct link is not ready, so the message was not sent.');
+      setError(translate('The direct link is not ready, so the message was not sent.'));
       return false;
     }
     setError(null);
@@ -269,7 +287,7 @@ export function useMessenger() {
       if (!link || !active) return false;
       const message = await link.sendVoice(audio, mimeType, durationMs, active.displayName);
       if (!message) {
-        setError('The direct link is not ready, so the voice note was not sent.');
+        setError(translate('The direct link is not ready, so the voice note was not sent.'));
         return false;
       }
       setError(null);
@@ -278,6 +296,24 @@ export function useMessenger() {
     },
     [],
   );
+
+  const sendFile = useCallback(async (file: File, kind: AttachmentKind) => {
+    const link = linkRef.current;
+    const active = sessionRef.current;
+    if (!link || !active) return false;
+    const message = await link.sendFile(file, kind, active.displayName);
+    if (!message) {
+      setError(translate('The direct link is not ready, so the file was not sent.'));
+      return false;
+    }
+    setError(null);
+    setMessages((current) => [...current, message]);
+    return true;
+  }, []);
+
+  const cancelTransfer = useCallback((id: string) => {
+    linkRef.current?.cancelTransfer(id);
+  }, []);
 
   const retryLink = useCallback(() => {
     setError(null);
@@ -290,7 +326,7 @@ export function useMessenger() {
 
   const requestNotifications = useCallback(async () => {
     if (!('Notification' in window)) {
-      setError('This browser does not support desktop notifications.');
+      setError(translate('This browser does not support desktop notifications.'));
       return;
     }
     if (Notification.permission === 'granted') {
@@ -300,7 +336,7 @@ export function useMessenger() {
     const permission = await Notification.requestPermission();
     updatePrefs({ notifications: permission === 'granted' });
     if (permission !== 'granted') {
-      setError('Desktop notifications were not allowed by the browser.');
+      setError(translate('Desktop notifications were not allowed by the browser.'));
     }
   }, [updatePrefs]);
 
@@ -326,6 +362,7 @@ export function useMessenger() {
     peers,
     peer,
     messages,
+    transfers,
     logs,
     busy,
     error,
@@ -336,6 +373,8 @@ export function useMessenger() {
     leaveRoom,
     sendMessage,
     sendVoice,
+    sendFile,
+    cancelTransfer,
     retryLink,
     updatePrefs,
     requestNotifications,

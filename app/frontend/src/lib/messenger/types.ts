@@ -29,6 +29,28 @@ export interface VoicePayload {
   audioUrl?: string;
 }
 
+export type AttachmentKind = 'image' | 'video' | 'file';
+
+export interface FilePayload {
+  kind: AttachmentKind;
+  /** Sanitized display name, never a raw user path. */
+  name: string;
+  mimeType: string;
+  sizeBytes: number;
+  /** Object URL for preview/download; runtime-only, never persisted. */
+  objectUrl?: string;
+}
+
+export interface TransferProgress {
+  id: string;
+  name: string;
+  kind: AttachmentKind;
+  direction: 'self' | 'peer';
+  /** Bytes transferred so far. */
+  transferred: number;
+  total: number;
+}
+
 export interface ChatMessage {
   id: string;
   author: string;
@@ -37,18 +59,27 @@ export interface ChatMessage {
   at: number;
   status: DeliveryStatus;
   voice?: VoicePayload;
+  file?: FilePayload;
 }
 
 /** Drop transport-only fields before a message is written to storage. */
 export function stripVoiceTransport(message: ChatMessage): ChatMessage {
-  if (!message.voice) return message;
-  return {
-    ...message,
-    voice: {
-      mimeType: message.voice.mimeType,
-      durationMs: message.voice.durationMs,
-    },
-  };
+  const stripped: ChatMessage = { ...message };
+  if (stripped.voice) {
+    stripped.voice = {
+      mimeType: stripped.voice.mimeType,
+      durationMs: stripped.voice.durationMs,
+    };
+  }
+  if (stripped.file) {
+    stripped.file = {
+      kind: stripped.file.kind,
+      name: stripped.file.name,
+      mimeType: stripped.file.mimeType,
+      sizeBytes: stripped.file.sizeBytes,
+    };
+  }
+  return stripped;
 }
 
 export interface StoredSession {

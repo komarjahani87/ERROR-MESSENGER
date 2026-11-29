@@ -5,12 +5,14 @@ import { ChatStage } from '@/components/messenger/ChatStage';
 import { SettingsPanel } from '@/components/messenger/SettingsPanel';
 import { CreditFooter } from '@/components/messenger/CreditFooter';
 import { useMessenger } from '@/hooks/useMessenger';
+import { useI18n } from '@/lib/i18n';
 
 const TURN_NOTE =
   'STUN is always configured for direct links. When the deployment supplies TURN_URLS and credentials, a relay is offered for symmetric NATs.';
 
 export default function Index() {
   const messenger = useMessenger();
+  const { t, tl } = useI18n();
   const [settingsOpen, setSettingsOpen] = useState(false);
 
   const dismissError = messenger.clearError;
@@ -21,7 +23,7 @@ export default function Index() {
         href="#conversation-stage"
         className="sr-only focus:not-sr-only focus:absolute focus:left-4 focus:top-4 focus:z-50 focus:rounded-lg focus:bg-signal focus:px-3 focus:py-2 focus:text-[12px] focus:font-medium focus:text-primary-foreground"
       >
-        Skip to conversation
+        {t('Skip to conversation')}
       </a>
 
       {messenger.session ? (
@@ -45,13 +47,13 @@ export default function Index() {
               <details className="group rounded-xl border border-border/70 bg-card/70">
                 <summary className="flex cursor-pointer list-none items-center justify-between px-3.5 py-2.5 text-[12.5px] font-medium">
                   <span>
-                    Room {messenger.session.roomCode} · {messenger.session.role}
+                    {tl('Room {code}', { code: messenger.session.roomCode })} · {t(messenger.session.role)}
                   </span>
                   <span className="text-[11px] text-muted-foreground group-open:hidden">
-                    Show details
+                    {t('Show details')}
                   </span>
                   <span className="hidden text-[11px] text-muted-foreground group-open:inline">
-                    Hide
+                    {t('Hide')}
                   </span>
                 </summary>
                 <div className="border-t border-border/70 p-2">
@@ -75,11 +77,14 @@ export default function Index() {
                 messages={messenger.messages}
                 peer={messenger.peer}
                 peers={messenger.peers}
+                transfers={messenger.transfers}
                 selfName={messenger.session.displayName}
                 linkState={messenger.linkState}
                 statusDetail={messenger.statusDetail}
                 onSend={messenger.sendMessage}
                 onSendVoice={messenger.sendVoice}
+                onSendFile={messenger.sendFile}
+                onCancelTransfer={messenger.cancelTransfer}
                 onRetry={messenger.retryLink}
                 onOpenSettings={() => setSettingsOpen(true)}
                 onLeave={() => void messenger.leaveRoom()}
@@ -115,7 +120,7 @@ export default function Index() {
         onDeleteHistory={messenger.deleteHistory}
         onClearHistory={messenger.clearHistory}
         onRequestNotifications={() => void messenger.requestNotifications()}
-        turnNote={TURN_NOTE}
+        turnNote={t(TURN_NOTE)}
       />
     </div>
   );

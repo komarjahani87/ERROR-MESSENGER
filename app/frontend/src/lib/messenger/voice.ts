@@ -27,7 +27,7 @@ export async function blobToBase64Chunks(blob: Blob): Promise<string[]> {
   return bytesToBase64Chunks(new Uint8Array(await blob.arrayBuffer()));
 }
 
-export function base64ToBytes(data: string): Uint8Array {
+export function base64ToBytes(data: string): Uint8Array<ArrayBuffer> {
   const binary = atob(data);
   const bytes = new Uint8Array(binary.length);
   for (let index = 0; index < binary.length; index += 1) {

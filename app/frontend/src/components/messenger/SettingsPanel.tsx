@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Bell, Eraser, Gauge, Info, ShieldAlert, Volume2 } from 'lucide-react';
+import { Bell, Eraser, Gauge, Info, Languages, ShieldAlert, Volume2 } from 'lucide-react';
 import {
   Dialog,
   DialogContent,
@@ -10,6 +10,7 @@ import {
 import { Switch } from '@/components/ui/switch';
 import { Label } from '@/components/ui/label';
 import { cn } from '@/lib/utils';
+import { useI18n, type Lang } from '@/lib/i18n';
 import { formatRelative } from '@/lib/messenger/format';
 import type { DiagnosticEntry, Preferences, StoredSession } from '@/lib/messenger/types';
 
@@ -46,19 +47,20 @@ export function SettingsPanel({
   onRequestNotifications,
   turnNote,
 }: SettingsPanelProps) {
+  const { t, tl, lang, setLang } = useI18n();
   const [tab, setTab] = useState<Tab>('preferences');
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-h-[88vh] w-[min(94vw,560px)] overflow-hidden border-border/80 bg-popover p-0 shadow-lg">
         <DialogHeader className="border-b border-border/70 px-5 py-4 text-left">
-          <DialogTitle className="text-[16px] font-semibold tracking-tight">Settings</DialogTitle>
+          <DialogTitle className="text-[16px] font-semibold tracking-tight">{t('Settings')}</DialogTitle>
           <DialogDescription className="text-[12px] text-muted-foreground">
-            Preferences stay on this device. Connection details are shown exactly as the browser reports them.
+            {t('Preferences stay on this device. Connection details are shown exactly as the browser reports them.')}
           </DialogDescription>
         </DialogHeader>
 
-        <div className="flex gap-1 border-b border-border/70 px-3 py-2" role="tablist" aria-label="Settings sections">
+        <div className="flex gap-1 border-b border-border/70 px-3 py-2" role="tablist" aria-label={t('Settings sections')}>
           {TABS.map((item) => (
             <button
               key={item.id}
@@ -74,7 +76,7 @@ export function SettingsPanel({
               )}
             >
               <item.icon aria-hidden="true" className="h-3.5 w-3.5" />
-              {item.label}
+              {t(item.label)}
             </button>
           ))}
         </div>
@@ -82,28 +84,58 @@ export function SettingsPanel({
         <div className="scrollbar-slim max-h-[58vh] space-y-4 overflow-y-auto px-5 py-4">
           {tab === 'preferences' && (
             <>
+              <div className="flex items-center justify-between gap-4 rounded-xl border border-border/70 bg-surface/60 px-3 py-3">
+                <div>
+                  <p className="flex items-center gap-1.5 text-[13px] font-medium">
+                    <Languages aria-hidden="true" className="h-3.5 w-3.5 text-muted-foreground" />
+                    {t('Language')}
+                  </p>
+                  <p className="mt-0.5 text-[11px] leading-relaxed text-muted-foreground">
+                    English / فارسی
+                  </p>
+                </div>
+                <div className="flex rounded-lg border border-border p-0.5">
+                  {(['en', 'fa'] as const).map((value: Lang) => (
+                    <button
+                      key={value}
+                      type="button"
+                      onClick={() => setLang(value)}
+                      aria-pressed={lang === value}
+                      className={cn(
+                        'rounded-md px-2.5 py-1 text-[11.5px] font-medium transition-colors',
+                        lang === value
+                          ? 'bg-card text-foreground'
+                          : 'text-muted-foreground hover:text-foreground',
+                      )}
+                    >
+                      {value === 'fa' ? 'فارسی' : 'English'}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
               <div>
                 <Label htmlFor="pref-name" className="text-[11px] uppercase tracking-[0.14em] text-muted-foreground">
-                  Display name
+                  {t('Display name')}
                 </Label>
                 <input
                   id="pref-name"
                   value={prefs.name}
                   maxLength={32}
                   onChange={(event) => onUpdate({ name: event.target.value })}
-                  placeholder="Used on new rooms"
+                  placeholder={t('Used on new rooms')}
                   className="mt-1.5 w-full rounded-xl border border-border bg-surface px-3 py-2.5 text-[13.5px] outline-none transition-colors focus:border-signal/60"
                 />
                 <p className="mt-1.5 text-[11px] text-muted-foreground">
-                  Applies the next time you host or join a room.
+                  {t('Applies the next time you host or join a room.')}
                 </p>
               </div>
 
               <div className="flex items-center justify-between gap-4 rounded-xl border border-border/70 bg-surface/60 px-3 py-3">
                 <div>
-                  <p className="text-[13px] font-medium">Appearance</p>
+                  <p className="text-[13px] font-medium">{t('Appearance')}</p>
                   <p className="text-[11px] text-muted-foreground">
-                    {prefs.theme === 'dark' ? 'Midnight (default)' : 'Daylight'}
+                    {prefs.theme === 'dark' ? t('Midnight (default)') : t('Daylight')}
                   </p>
                 </div>
                 <div className="flex rounded-lg border border-border p-0.5">
@@ -114,13 +146,13 @@ export function SettingsPanel({
                       onClick={() => onUpdate({ theme: value })}
                       aria-pressed={prefs.theme === value}
                       className={cn(
-                        'rounded-md px-2.5 py-1 text-[11.5px] font-medium capitalize transition-colors',
+                        'rounded-md px-2.5 py-1 text-[11.5px] font-medium transition-colors',
                         prefs.theme === value
                           ? 'bg-card text-foreground'
                           : 'text-muted-foreground hover:text-foreground',
                       )}
                     >
-                      {value}
+                      {t(value)}
                     </button>
                   ))}
                 </div>
@@ -130,24 +162,24 @@ export function SettingsPanel({
                 <ToggleRow
                   id="pref-motion"
                   icon={Gauge}
-                  title="Reduce motion"
-                  body="Disables message and panel animation."
+                  title={t('Reduce motion')}
+                  body={t('Disables message and panel animation.')}
                   checked={prefs.reducedMotion}
                   onChange={(value) => onUpdate({ reducedMotion: value })}
                 />
                 <ToggleRow
                   id="pref-sound"
                   icon={Volume2}
-                  title="Message chime"
-                  body="Plays a short tone for incoming messages."
+                  title={t('Message chime')}
+                  body={t('Plays a short tone for incoming messages.')}
                   checked={prefs.sound}
                   onChange={(value) => onUpdate({ sound: value })}
                 />
                 <ToggleRow
                   id="pref-notify"
                   icon={Bell}
-                  title="Desktop notifications"
-                  body="Uses the browser notification API when the tab is in the background."
+                  title={t('Desktop notifications')}
+                  body={t('Uses the browser notification API when the tab is in the background.')}
                   checked={prefs.notifications}
                   onChange={(value) => {
                     if (value) onRequestNotifications();
@@ -162,18 +194,18 @@ export function SettingsPanel({
             <>
               <div className="rounded-xl border border-border/70 bg-surface/60 px-3 py-3">
                 <p className="text-[11px] uppercase tracking-[0.14em] text-muted-foreground">
-                  Connection capability
+                  {t('Connection capability')}
                 </p>
                 <p className="mt-1 text-[12.5px] leading-relaxed">{turnNote}</p>
               </div>
 
               <div>
                 <p className="text-[11px] uppercase tracking-[0.14em] text-muted-foreground">
-                  Session log
+                  {t('Session log')}
                 </p>
                 {logs.length === 0 ? (
                   <p className="mt-2 rounded-xl border border-dashed border-border/70 px-3 py-4 text-[12px] text-muted-foreground">
-                    No activity yet. Join a room to collect connection events.
+                    {t('No activity yet. Join a room to collect connection events.')}
                   </p>
                 ) : (
                   <ul className="mt-2 space-y-1.5">
@@ -211,35 +243,31 @@ export function SettingsPanel({
             <>
               <div className="space-y-3 text-[12.5px] leading-relaxed text-muted-foreground">
                 <p>
-                  <span className="font-medium text-foreground">What the server sees.</span> The
-                  signaling service stores room codes, display names, peer identifiers, and the
-                  WebRTC handshake blobs (SDP and ICE). Message text is never sent to it.
+                  <span className="font-medium text-foreground">{t('What the server sees.')}</span>{' '}
+                  {t('The signaling service stores room codes, display names, peer identifiers, and the WebRTC handshake blobs (SDP and ICE). Message text is never sent to it.')}
                 </p>
                 <p>
-                  <span className="font-medium text-foreground">What the peer sees.</span> A direct
-                  WebRTC connection exposes IP addresses to each participant. That is inherent to
-                  peer-to-peer transport and is not hidden by this app.
+                  <span className="font-medium text-foreground">{t('What the peer sees.')}</span>{' '}
+                  {t('A direct WebRTC connection exposes IP addresses to each participant. That is inherent to peer-to-peer transport and is not hidden by this app.')}
                 </p>
                 <p>
-                  <span className="font-medium text-foreground">Encryption.</span> WebRTC mandates
-                  DTLS, so the data channel is encrypted in transit between the two browsers. This
-                  app does not add a separate end-to-end messaging layer beyond that.
+                  <span className="font-medium text-foreground">{t('Encryption.')}</span>{' '}
+                  {t('WebRTC mandates DTLS, so the data channel is encrypted in transit between the two browsers. This app does not add a separate end-to-end messaging layer beyond that.')}
                 </p>
                 <p>
-                  <span className="font-medium text-foreground">Local storage.</span> Transcripts,
-                  your name, and preferences stay in this browser's local storage until you remove
-                  them.
+                  <span className="font-medium text-foreground">{t('Local storage.')}</span>{' '}
+                  {t("Transcripts, your name, and preferences stay in this browser's local storage until you remove them.")}
                 </p>
               </div>
 
               <div className="rounded-xl border border-border/70 bg-surface/60 px-3 py-3">
                 <div className="flex items-center justify-between gap-3">
-                  <p className="text-[12.5px] font-medium">Saved transcripts</p>
+                  <p className="text-[12.5px] font-medium">{t('Saved transcripts')}</p>
                   <span className="mono text-[11px] text-muted-foreground">{history.length}</span>
                 </div>
                 {history.length === 0 ? (
                   <p className="mt-2 text-[11.5px] text-muted-foreground">
-                    Nothing saved on this device yet.
+                    {t('Nothing saved on this device yet.')}
                   </p>
                 ) : (
                   <ul className="mt-2 space-y-1">
@@ -248,14 +276,14 @@ export function SettingsPanel({
                         key={room.roomCode}
                         className="flex items-center gap-2 rounded-lg px-1.5 py-1.5 text-[12px]"
                       >
-                        <span className="mono flex-1 truncate">{room.roomCode}</span>
+                        <span dir="ltr" className="mono flex-1 truncate">{room.roomCode}</span>
                         <span className="shrink-0 text-[11px] text-muted-foreground">
-                          {room.messages.length} msg · {formatRelative(room.startedAt)}
+                          {room.messages.length} {t('msg')} · {formatRelative(room.startedAt)}
                         </span>
                         <button
                           type="button"
                           onClick={() => onDeleteHistory(room.roomCode)}
-                          aria-label={`Delete transcript for room ${room.roomCode}`}
+                          aria-label={tl('Delete transcript for room {code}', { code: room.roomCode })}
                           className="rounded px-1.5 py-0.5 text-muted-foreground hover:text-destructive"
                         >
                           ×
@@ -271,7 +299,7 @@ export function SettingsPanel({
                     className="mt-2 flex items-center gap-1.5 rounded-lg border border-border px-2.5 py-1.5 text-[11.5px] text-muted-foreground transition-colors hover:border-destructive/50 hover:text-destructive"
                   >
                     <Eraser aria-hidden="true" className="h-3.5 w-3.5" />
-                    Clear all transcripts
+                    {t('Clear all transcripts')}
                   </button>
                 )}
               </div>

@@ -8,6 +8,7 @@ import AuthCallback from './pages/AuthCallback';
 import AuthError from './pages/AuthError';
 // MODULE_IMPORTS_START
 import { AuthProvider } from './contexts/AuthContext';
+import { I18nProvider } from './lib/i18n';
 import HomePage from './pages/HomePage';
 import LogoutCallbackPage from './pages/LogoutCallbackPage';
 // MODULE_IMPORTS_END
@@ -29,6 +30,7 @@ const AppRoutes = () => (
 
 const App = () => (
   <QueryClientProvider client={queryClient}>
+  <I18nProvider>
     {/* MODULE_PROVIDERS_START */}
     <AuthProvider>
     {/* MODULE_PROVIDERS_END */}
@@ -40,6 +42,7 @@ const App = () => (
     </TooltipProvider>
     </AuthProvider>
     {/* MODULE_PROVIDERS_CLOSE */}
+  </I18nProvider>
   </QueryClientProvider>
 );
 
